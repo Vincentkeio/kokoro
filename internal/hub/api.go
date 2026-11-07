@@ -139,9 +139,6 @@ func (h *Hub) handleRegister(w http.ResponseWriter, r *http.Request) {
 		DiskTotal:  req.DiskTotal,
 		TCPCC:      req.TCPCC,
 		TCPQdisc:   req.TCPQdisc,
-		// NAT 判定：Hub 看到的来源 IP 不在机器自己的网卡上 → 在 NAT 后面。
-		// 只留布尔值，地址本身不落库。
-		NAT:       isBehindNAT(req.LocalIPs, h.clientIP(r)),
 		AgentVer:  req.AgentVersion,
 		Online:    true,
 		LastSeen:  now,
@@ -268,11 +265,11 @@ func (h *Hub) handleReport(w http.ResponseWriter, r *http.Request) {
 
 	ip := h.clientIP(r)
 
-	// 静态信息（虚拟化/CPU/加速/NAT）在**启动后的第一条上报**里带一次。
+	// 静态信息在启动后的第一条上报里带一次。
 	// 收到就更新 —— 老 agent 升级后靠这条补齐，不用重新注册。
 	factsOK := false
 	if m.Facts != nil {
-		if err := h.store.UpdateNodeFacts(node.ID, m.Facts, isBehindNAT(m.Facts.LocalIPs, ip)); err != nil {
+		if err := h.store.UpdateNodeFacts(node.ID, m.Facts); err != nil {
 			log.Printf("[hub] 更新节点静态信息失败 %s: %v", node.ID, err)
 		} else {
 			factsOK = true
@@ -343,34 +340,6 @@ func validHostFacts(f *model.HostFacts) bool {
 		}
 	}
 	return true
-}
-
-// clientIP 取真实客户端 IP，兼容 Nginx 反代。
-// isBehindNAT 判断这台机器是不是在 NAT 后面。
-//
-// 判据：**Hub 看到的来源 IP 不在机器自己的网卡上**。
-// NAT 小鸡（共享公网 IP 那种）网卡上是 10.x/172.x 私网地址，
-// 出口公网 IP 属于宿主机，所以对不上。
-//
-// 只返回布尔值 —— 两边比对完就把地址丢掉，不落库、不展示。
-func isBehindNAT(localIPs []string, seenIP string) bool {
-	seen := net.ParseIP(seenIP)
-	if seen == nil || len(localIPs) == 0 {
-		return false // 判不了就当没有，别瞎猜
-	}
-	comparable := false
-	for _, raw := range localIPs {
-		ip := net.ParseIP(raw)
-		if ip == nil || (ip.To4() == nil) != (seen.To4() == nil) {
-			continue
-		}
-		comparable = true
-		if ip.Equal(seen) {
-			return false // 公网 IP 就在自己网卡上 → 直连
-		}
-	}
-	// Older agents sent only IPv4. An IPv6 report cannot prove IPv4 NAT.
-	return comparable
 }
 
 func remoteIP(remoteAddr string) net.IP {

@@ -310,7 +310,7 @@ func dayExpectedBuckets(dateKey string, tzOffsetMin int, sinceMS int64) int {
 	return int((end.UnixMilli() - start.UnixMilli() + bucketMS - 1) / bucketMS)
 }
 
-// UpdateNodeFacts 更新节点的静态信息（虚拟化 / CPU / 加速 / NAT / 国家地区）。
+// UpdateNodeFacts 更新节点的静态信息（虚拟化 / CPU / 加速 / 国家地区）。
 //
 // 为什么单独一个方法而不是走 UpdateNode：UpdateNode 会覆盖一大堆字段
 // （名字、坐标、标签…），而上报里只有静态信息 —— 用整条更新会把
@@ -318,7 +318,7 @@ func dayExpectedBuckets(dateKey string, tzOffsetMin int, sinceMS int64) int {
 //
 // 只在**值真的变了**的时候才写库：上报是每 2 秒一次，无脑写会把
 // SQLite 写爆（这些字段开机后基本不变）。
-func (s *Store) UpdateNodeFacts(nodeID string, f *model.HostFacts, nat bool) error {
+func (s *Store) UpdateNodeFacts(nodeID string, f *model.HostFacts) error {
 	if f == nil {
 		return nil
 	}
@@ -327,22 +327,16 @@ func (s *Store) UpdateNodeFacts(nodeID string, f *model.HostFacts, nat bool) err
 		virt, cc, qdisc, cpu string
 		country, region      string
 		cores                int
-		nat                  int
 	}
 	err := s.db.QueryRow(
 		`SELECT virt, IFNULL(tcp_cc,''), IFNULL(tcp_qdisc,''), IFNULL(cpu_model,''),
-		        IFNULL(cpu_cores,0), IFNULL(nat,0),
+		        IFNULL(cpu_cores,0),
 		        IFNULL(country,''), IFNULL(region,'') FROM nodes WHERE id = ?`, nodeID).
-		Scan(&cur.virt, &cur.cc, &cur.qdisc, &cur.cpu, &cur.cores, &cur.nat,
+		Scan(&cur.virt, &cur.cc, &cur.qdisc, &cur.cpu, &cur.cores,
 			&cur.country, &cur.region)
 	if err != nil {
 		return err // 节点不存在就算了
 	}
-	natInt := 0
-	if nat {
-		natInt = 1
-	}
-
 	// ⚠️ 位置**只在探到值时才覆盖**。
 	//
 	// agent 那边探测可能失败（没网、Cloudflare 被墙），那时 country/region
@@ -357,15 +351,15 @@ func (s *Store) UpdateNodeFacts(nodeID string, f *model.HostFacts, nat bool) err
 	}
 
 	if cur.virt == f.Virt && cur.cc == f.TCPCC && cur.qdisc == f.TCPQdisc &&
-		cur.cpu == f.CPUModel && cur.cores == f.CPUCores && cur.nat == natInt &&
+		cur.cpu == f.CPUModel && cur.cores == f.CPUCores &&
 		cur.country == country && cur.region == region {
 		return nil // 一模一样，不写
 	}
 	_, err = s.db.Exec(`UPDATE nodes SET
-virt = ?, tcp_cc = ?, tcp_qdisc = ?, cpu_model = ?, cpu_cores = ?, nat = ?,
+virt = ?, tcp_cc = ?, tcp_qdisc = ?, cpu_model = ?, cpu_cores = ?,
 country = ?, region = ?
 WHERE id = ?`,
-		f.Virt, f.TCPCC, f.TCPQdisc, f.CPUModel, f.CPUCores, natInt,
+		f.Virt, f.TCPCC, f.TCPQdisc, f.CPUModel, f.CPUCores,
 		country, region, nodeID)
 	return err
 }

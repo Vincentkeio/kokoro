@@ -27,7 +27,7 @@ func TestNodeLabelsPreserveConcurrentAgentAndAdminChanges(t *testing.T) {
 	if err := s.SetNodeSortOrder(n.ID, 12); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.UpdateNodeFacts(n.ID, &model.HostFacts{CPUModel: "new CPU", CPUCores: 8}, false); err != nil {
+	if err := s.UpdateNodeFacts(n.ID, &model.HostFacts{CPUModel: "new CPU", CPUCores: 8}); err != nil {
 		t.Fatal(err)
 	}
 	stale.Name = "renamed"

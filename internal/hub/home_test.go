@@ -404,11 +404,8 @@ func TestCardDropsRegionKeepsExpireTag(t *testing.T) {
 	}
 }
 
-// TestNATShowsAsTag NAT 是卡片标签行的**固定 tag**，不在规格表里。
-//
-// boss 2026-10-11：规格表「网络」项删掉，NAT 挪到标签行。
-// 端到端钉三件事：标签出现了、排在自定义标签前面、悬停有解释。
-func TestNATShowsAsTag(t *testing.T) {
+// 旧数据库里保存的 NAT 标志也不应显示。
+func TestNATIsNotShown(t *testing.T) {
 	h, st := newTestHub(t)
 	n := mkNode(t, st, "香港小鸡", "HK", "中国 · 香港", "")
 	n.NAT = true
@@ -419,17 +416,8 @@ func TestNATShowsAsTag(t *testing.T) {
 
 	body := renderBody(t, h, httptest.NewRequest(http.MethodGet, "/", nil))
 
-	if !strings.Contains(body, `class="tag nat"`) {
-		t.Error("NAT 机器应该有固定 tag「NAT」")
-	}
-	if !strings.Contains(body, "共享公网 IP") {
-		t.Error("NAT tag 的悬停解释不能丢")
-	}
-	// 固定 tag 排在自定义标签前面：NAT 是机器属性，比"大盘鸡"更基本
-	iNat := strings.Index(body, `class="tag nat"`)
-	iCustom := strings.Index(body, ">CN2<") // mkNode 造机器时自带的自定义标签
-	if iNat < 0 || iCustom < 0 || iNat > iCustom {
-		t.Errorf("NAT tag 应排在自定义标签前面（nat=%d, 自定义=%d）", iNat, iCustom)
+	if strings.Contains(body, `class="tag nat"`) {
+		t.Error("不应显示 NAT 标签")
 	}
 	// 规格表里不能再有「网络」项
 	if strings.Contains(body, "<dt>网络</dt>") {

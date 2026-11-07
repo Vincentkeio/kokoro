@@ -19,7 +19,6 @@ import (
 	"io"
 	"log"
 	"math/rand"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -681,7 +680,6 @@ func (a *Agent) buildRegisterRequest(installToken string) *model.RegisterRequest
 		CPUCores:     info.cpuCores,
 		TCPCC:        info.tcpCC,
 		TCPQdisc:     info.tcpQdisc,
-		LocalIPs:     info.localIPs,
 		MemTotal:     info.memTotal,
 		DiskTotal:    info.diskTotal,
 	}
@@ -690,7 +688,6 @@ func (a *Agent) buildRegisterRequest(installToken string) *model.RegisterRequest
 type hostFacts struct {
 	hostname, os, kernel, arch, virt, cpuModel string
 	tcpCC, tcpQdisc                            string
-	localIPs                                   []string
 	cpuCores                                   int
 	memTotal, diskTotal                        int64
 }
@@ -716,7 +713,6 @@ func hostInfo() hostFacts {
 	f.diskTotal = detectDiskTotal()
 	f.tcpCC = detectTCPCC()
 	f.tcpQdisc = detectTCPQdisc()
-	f.localIPs = localInterfaceIPs()
 	return f
 }
 
@@ -734,7 +730,6 @@ func hostFactsOf() *model.HostFacts {
 		CPUCores: f.cpuCores,
 		TCPCC:    f.tcpCC,
 		TCPQdisc: f.tcpQdisc,
-		LocalIPs: f.localIPs,
 		Country:  country,
 		Region:   region,
 	}
@@ -803,41 +798,6 @@ func readProcLine(path string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
-}
-
-// localInterfaceIPs 取本机网卡上的 IPv4 / IPv6。
-//
-// **只用来判 NAT**：Hub 那边把这份列表和它看到的来源 IP 比一下，
-// 对不上就说明机器在 NAT 后面。Hub 不存这些地址、也不展示。
-func localInterfaceIPs() []string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	var out []string
-	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := ifc.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipnet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip := ipnet.IP
-			if ip.IsGlobalUnicast() {
-				out = append(out, ip.String())
-				if len(out) == 64 {
-					return out // Same bound as the registration/facts contract.
-				}
-			}
-		}
-	}
-	return out
 }
 
 // detectDistro 读 /etc/os-release 取发行版名。

@@ -94,7 +94,7 @@ type HostFacts struct {
 	// 只在**探到值**时才带 —— 探不到（没网/被墙）就留空，Hub 侧不动原值。
 	Country string `json:"country,omitempty"`
 	Region  string `json:"region,omitempty"`
-	// LocalIPs 只用于判 NAT，Hub 侧不存、不显示。
+	// LocalIPs retained for compatibility with older agents; no longer used.
 	LocalIPs []string `json:"local_ips,omitempty"`
 }
 
@@ -210,8 +210,7 @@ type RegisterRequest struct {
 	TCPCC    string `json:"tcp_cc,omitempty"`    // bbr / cubic / ...
 	TCPQdisc string `json:"tcp_qdisc,omitempty"` // fq / fq_codel / ...
 
-	// LocalIPs 是本机网卡上的 IPv4。
-	// **只用来判 NAT**（和 Hub 看到的来源 IP 比对），Hub 侧不存、不显示。
+	// LocalIPs retained for compatibility with older agents; no longer used.
 	LocalIPs []string `json:"local_ips,omitempty"`
 }
 
