@@ -512,6 +512,9 @@ func (h *Hub) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	}
 	hubURL := (&url.URL{Scheme: scheme, Host: host}).String()
 	releaseTag := Version
+	if agentInstallTag != "" {
+		releaseTag = agentInstallTag
+	}
 	if releaseTag == "" {
 		releaseTag = "latest"
 	}

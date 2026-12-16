@@ -31,34 +31,6 @@ func homeClocks() []clockZone {
 	}}
 }
 
-// ---- 统计卡 ----
-
-type statCard struct {
-	Label string
-	Value string
-	Note  string
-}
-
-// 统计卡已下线（boss 要求把数字分配到「总览」和「全网速率」里）。
-//
-// 原来那六张卡：节点总数/在线/覆盖地区 -> 总览，
-// 今日流量/本月流量 -> 全网速率，探测点 -> 删除。
-// 同一屏出现两遍同样的数字，访客只会犹豫哪个才是准的。
-
-// startOfDay / startOfMonth 用**服务器本地时区**算。
-//
-// 对个人自建探针来说，"今天"指的是站长所在时区的今天，而不是 UTC 的今天——
-// 后者在国内会凭空多出 8 小时的错位，看着像统计错了。
-func startOfDay() int64 {
-	n := time.Now()
-	return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, n.Location()).UnixMilli()
-}
-
-func startOfMonth() int64 {
-	n := time.Now()
-	return time.Date(n.Year(), n.Month(), 1, 0, 0, 0, 0, n.Location()).UnixMilli()
-}
-
 // ---- 点阵地球 ----
 
 // globePlace 是地球上的一个点。字段名即前端 JSON 的键，改名字要同步改 globe.js。

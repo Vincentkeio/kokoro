@@ -1,12 +1,12 @@
 {{define "home.html"}}
 <!doctype html>
-<html lang="zh-CN" data-k-mode="{{.Theme.Mode}}"{{if eq .Theme.ListMode "card"}} data-k-card-view="card" data-k-card-columns="3"{{end}}>
+<html lang="zh-CN" data-k-mode="{{.Theme.Mode}}"{{if eq .Theme.ListMode "card"}} data-k-card-view="card" data-k-card-columns="auto"{{end}}>
 <head>
 <title>{{if .Query}}搜索「{{.Query}}」 · {{.SiteName}}{{else}}{{.SiteName}} · 小鸡列表{{end}}</title>
 <meta name="description" content="{{.SiteName}} · 每台小鸡都有一颗心">
 {{template "head.html" .}}
 </head>
-<body {{.Theme.Attrs}} data-k-theme="{{.Theme.ID}}" data-home="1" data-k-list-mode="{{.Theme.ListMode}}" data-k-card-columns="3">
+<body {{.Theme.Attrs}} data-k-theme="{{.Theme.ID}}" data-home="1" data-k-list-mode="{{.Theme.ListMode}}" data-k-card-columns="auto">
 {{template "topbar.html" .}}
 
 <main class="wrap">
@@ -74,7 +74,8 @@
          后台和节点页还能看到历史。 */}}
     <section class="panel home-side-new" id="speed">
       <div class="live-head">
-        <h3>服务器总览</h3>
+        <h3>{{if .Query}}搜索结果总览{{else}}服务器总览{{end}}</h3>
+        {{if .Nodes}}<span class="stream-state" data-stream-state role="status" hidden></span>{{end}}
         {{/* 曲线时间窗切换：与详情页同一套 rangeOptions、同一个 ?range= 参数。
              链接跳转而非 AJAX —— 曲线数据是服务端算好渲染的，整页重取最省事也最稳。
              ⚠️ 不带 #锚点：带锚点时每次切换都会把总览滚到视口顶端，
@@ -101,11 +102,11 @@
       <div class="rate-row">
         <div class="rate">
           <span class="rl">↑ 上行</span>
-          <b class="rv">{{fmtRate .Dash.NetUp}}</b>
+          <b class="rv" data-field="overview-up">{{fmtRate .Dash.NetUp}}</b>
         </div>
         <div class="rate">
           <span class="rl">↓ 下行</span>
-          <b class="rv">{{fmtRate .Dash.NetDown}}</b>
+          <b class="rv" data-field="overview-down">{{fmtRate .Dash.NetDown}}</b>
         </div>
       </div>
       {{/* 今日 / 本月流量并进来 —— 跟实时速率是同一件事的两个时标：
@@ -299,6 +300,11 @@
     </button>
     {{end}}
   </nav>
+  <div class="node-status-filter" role="group" aria-label="按在线状态筛选">
+    <button type="button" data-home-status="all" aria-pressed="true">全部状态</button>
+    <button type="button" data-home-status="online" aria-pressed="false">在线</button>
+    <button type="button" data-home-status="offline" aria-pressed="false">离线</button>
+  </div>
   <form class="range-control" method="get" action="{{if .Query}}/search{{else}}/{{end}}" aria-label="节点卡片图表时间范围">
     {{if .Query}}<input type="hidden" name="q" value="{{.Query}}">{{end}}
     <label for="home-card-range"><span>曲线范围</span>
@@ -310,12 +316,14 @@
   <label class="grid-control">
     <span>排列</span>
     <select data-card-columns aria-label="每行卡片数量">
+      <option value="auto">自适应</option>
       <option value="3">3 × N</option>
       <option value="4">4 × N</option>
       <option value="5">5 × N</option>
     </select>
   </label>
   <form class="search list-search" method="get" action="/search" role="search">
+    <input type="hidden" name="range" value="{{.Dash.Range}}">
     <input type="search" name="q" value="{{if .Query}}{{.Query}}{{end}}" placeholder="搜小鸡：名字 / 地区 / 机房 / 标签…" aria-label="搜索小鸡">
     <button class="btn small" type="submit">搜索</button>
   </form>
@@ -532,7 +540,10 @@
     </article>
     {{end}}
   </section>
-  <p class="home-group-empty" data-home-group-empty role="status" hidden>这个分组还没有 VPS。</p>
+  <div class="home-group-empty" data-home-group-empty hidden>
+    <span role="status">没有符合筛选条件的节点</span>
+    <button type="button" class="btn small ghost" data-reset-filters>清除筛选</button>
+  </div>
   {{else if .Query}}
   <section class="empty-state">
     <h2>没搜到</h2>
@@ -614,7 +625,7 @@
 <script id="globe-data" type="application/json">{{.GlobeJSON}}</script>
 {{template "kglobe.html" .}}
 
-<script src="/static/app.js?v=164"></script>
+<script src="/static/app.js?v=165"></script>
 </body>
 </html>
 {{end}}

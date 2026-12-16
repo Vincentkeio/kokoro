@@ -32,3 +32,25 @@ func TestInstallTokenActionsStayOnSystemTab(t *testing.T) {
 		t.Fatal("revoked token still valid")
 	}
 }
+
+func TestPreviewHubUsesPublishedAgentTag(t *testing.T) {
+	h, _ := newTestHub(t)
+	token, err := h.CreateInstallToken("preview", 0, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := agentInstallTag
+	t.Cleanup(func() { agentInstallTag = original })
+	for _, tag := range []string{"v1.0.22", ""} {
+		agentInstallTag = tag
+		w := httptest.NewRecorder()
+		h.handleInstallScript(w, httptest.NewRequest(http.MethodGet, "/i/"+token.Token, nil))
+		want := tag
+		if want == "" {
+			want = Version
+		}
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "KOKORO_RELEASE_TAG="+shellLiteral(want)) {
+			t.Errorf("installer used wrong release for override %q", tag)
+		}
+	}
+}

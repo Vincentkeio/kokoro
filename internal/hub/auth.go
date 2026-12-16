@@ -3,17 +3,18 @@ package hub
 // 后台鉴权：用户名 + 密码登录，登录后发一个随机会话令牌（cookie 里只放令牌，
 // 不放任何口令派生物）。
 //
-// 口令存储用 PBKDF2-HMAC-SHA256（每账号一个 16 字节随机盐，100k 次迭代），
+// 口令存储用 PBKDF2-HMAC-SHA256（每账号一个 16 字节随机盐，600k 次迭代），
 // 存储格式：pbkdf2$sha256$<迭代数>$<盐 hex>$<派生密钥 hex>
 //
 // 兼容旧库：早期版本存的是裸 sha256 十六进制（64 位、无 $ 分隔），
 // 登录时仍接受，但校验通过后会立刻原地升级成 PBKDF2。
 
 import (
-	"crypto/hmac"
+	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -98,7 +99,7 @@ const (
 	// sessionKeyPrefix settings 表里会话记录的键前缀。
 	sessionKeyPrefix = "adm_sess:"
 
-	pbkdf2Iter    = 100_000
+	pbkdf2Iter    = 600_000
 	pbkdf2KeyLen  = 32
 	pbkdf2SaltLen = 16
 
@@ -115,13 +116,16 @@ func hashPassword(pass string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := pbkdf2SHA256([]byte(pass), salt, pbkdf2Iter, pbkdf2KeyLen)
+	key, err := pbkdf2.Key(sha256.New, pass, salt, pbkdf2Iter, pbkdf2KeyLen)
+	if err != nil {
+		return "", err
+	}
 	return fmt.Sprintf("pbkdf2$sha256$%d$%s$%s", pbkdf2Iter,
 		hex.EncodeToString(salt), hex.EncodeToString(key)), nil
 }
 
 // verifyPassword 校验口令。
-// 第二个返回值表示"这份旧哈希该升级了"（旧版裸 sha256 命中时）。
+// 第二个返回值表示"这份旧哈希该升级了"（旧版裸 SHA-256 或低迭代数）。
 func verifyPassword(stored, pass string) (ok bool, needsUpgrade bool) {
 	if stored == "" {
 		return false, false
@@ -151,43 +155,11 @@ func verifyPassword(stored, pass string) (ok bool, needsUpgrade bool) {
 	if err != nil || len(want) != pbkdf2KeyLen {
 		return false, false
 	}
-	got := pbkdf2SHA256([]byte(pass), salt, iter, len(want))
-	return subtle.ConstantTimeCompare(got, want) == 1, false
-}
-
-// pbkdf2SHA256 是 RFC 2898 的 PBKDF2-HMAC-SHA256 实现。
-// 自己写而不引依赖：算法只有二十行，能省一个外部包（体积是硬指标）。
-func pbkdf2SHA256(password, salt []byte, iter, keyLen int) []byte {
-	prf := hmac.New(sha256.New, password)
-	hashLen := prf.Size()
-	blocks := (keyLen + hashLen - 1) / hashLen
-
-	out := make([]byte, 0, blocks*hashLen)
-	buf := make([]byte, 4)
-	u := make([]byte, hashLen)
-	t := make([]byte, hashLen)
-
-	for block := 1; block <= blocks; block++ {
-		prf.Reset()
-		prf.Write(salt)
-		buf[0] = byte(block >> 24)
-		buf[1] = byte(block >> 16)
-		buf[2] = byte(block >> 8)
-		buf[3] = byte(block)
-		prf.Write(buf)
-		u = prf.Sum(u[:0])
-		copy(t, u)
-		for i := 1; i < iter; i++ {
-			prf.Reset()
-			prf.Write(u)
-			u = prf.Sum(u[:0])
-			for j := range t {
-				t[j] ^= u[j]
-			}
-		}
-		out = append(out, t...)
+	got, err := pbkdf2.Key(sha256.New, pass, salt, iter, len(want))
+	if err != nil || subtle.ConstantTimeCompare(got, want) != 1 {
+		return false, false
 	}
-	return out[:keyLen]
+	return true, iter < pbkdf2Iter
 }
 
 // ---- 账号读写 ----
@@ -235,6 +207,10 @@ func ValidateAdminPassword(pass string) error {
 // user 为空时保留原用户名（没有则用 "admin"）。这是唯一的口令重置入口，
 // 因为口令明文不落盘，忘了只能重设。
 func SetAdminCredentials(st *store.Store, user, pass string) error {
+	return changeAdminCredentials(st, user, pass, "")
+}
+
+func changeAdminCredentials(st *store.Store, user, pass, expectedHash string) error {
 	if st == nil {
 		return errors.New("store 为空")
 	}
@@ -256,23 +232,7 @@ func SetAdminCredentials(st *store.Store, user, pass string) error {
 	if err != nil {
 		return err
 	}
-	if err := st.SetSetting(settingAdminUser, user); err != nil {
-		return err
-	}
-	if err := st.SetSetting(settingAdminPass, hash); err != nil {
-		return err
-	}
-	// 口令换了，旧会话必须一起失效——否则拿着旧 cookie 的人还能继续进后台。
-	// 后台改密码走 handleAdminAccount 时本来就会踢，但 CLI（kokoro passwd）
-	// 也调这里，把清理放进函数里才能保证两条路都真的注销。
-	all, err := st.ListSettings(sessionKeyPrefix)
-	if err != nil {
-		return nil
-	}
-	for k := range all {
-		_ = st.SetSetting(k, "")
-	}
-	return nil
+	return replaceAdminCredentials(st, adminCredentials{User: user, PassHash: hash}, expectedHash)
 }
 
 // adminCredentials 是唯一管理员在 settings 里存的那两项（口令是哈希，不是明文）。
@@ -306,18 +266,39 @@ func applyAdminCredentials(st *store.Store, cred *adminCredentials) error {
 	if st == nil || cred == nil {
 		return nil
 	}
-	if err := st.SetSetting(settingAdminUser, cred.User); err != nil {
-		return err
-	}
-	if err := st.SetSetting(settingAdminPass, cred.PassHash); err != nil {
-		return err
-	}
-	all, err := st.ListSettings(sessionKeyPrefix)
+	return replaceAdminCredentials(st, *cred, "")
+}
+
+// 浏览器改密时再次核对验证过的哈希，避免覆盖并发重置。命令行和恢复备份可直接重置。
+func replaceAdminCredentials(st *store.Store, cred adminCredentials, expectedHash string) error {
+	tx, err := st.DB().Begin()
 	if err != nil {
-		return nil
+		return err
 	}
-	for k := range all {
-		_ = st.SetSetting(k, "")
+	defer tx.Rollback()
+	if expectedHash != "" {
+		if err := checkAdminHash(tx, expectedHash); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(`INSERT INTO settings(key,value) VALUES (?,?),(?,?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		settingAdminUser, cred.User, settingAdminPass, cred.PassHash); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM settings WHERE key GLOB ?", sessionKeyPrefix+"*"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func checkAdminHash(tx *sql.Tx, expected string) error {
+	var current string
+	if err := tx.QueryRow("SELECT value FROM settings WHERE key=?", settingAdminPass).Scan(&current); err != nil {
+		return err
+	}
+	if current == "" || current != expected {
+		return errors.New("管理员凭据已更改，请重新登录")
 	}
 	return nil
 }
@@ -350,7 +331,11 @@ func AdminUsername(st *store.Store) string {
 func (h *Hub) ensureAdmin() (user, pass string, created bool) {
 	user = h.adminUsername()
 	hash, err := h.store.GetSetting(settingAdminPass)
-	if err == nil && hash != "" {
+	if err != nil {
+		log.Printf("[hub] 读取管理员账户失败: %v", err)
+		return user, "", false
+	}
+	if hash != "" {
 		return user, "", false
 	}
 
@@ -376,43 +361,74 @@ func (h *Hub) ensureAdmin() (user, pass string, created bool) {
 
 // ---- 会话 ----
 
-// newSession 生成会话令牌并写 cookie。cookie 里只有随机令牌，没有口令派生值。
-func (h *Hub) newSession(w http.ResponseWriter, r *http.Request) {
+// 验密在事务外完成。签发会话时确认凭据仍然有效，旧哈希升级也与会话一起提交。
+func (h *Hub) newSession(w http.ResponseWriter, r *http.Request, user, hash, upgraded string) error {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
-		log.Printf("[hub] 生成会话令牌失败: %v", err)
-		return
+		return err
 	}
 	token := hex.EncodeToString(buf)
-	expires := time.Now().Add(sessionTTL).UnixMilli()
-	if err := h.store.SetSetting(sessionKeyPrefix+sessionID(token), strconv.FormatInt(expires, 10)); err != nil {
-		log.Printf("[hub] 保存会话失败: %v", err)
-		return
+	now := time.Now()
+	tx, err := h.store.DB().Begin()
+	if err != nil {
+		return err
 	}
-	h.pruneSessions()
+	defer tx.Rollback()
+	if err := checkAdminHash(tx, hash); err != nil {
+		return err
+	}
+	var current string
+	if err := tx.QueryRow("SELECT COALESCE(NULLIF((SELECT value FROM settings WHERE key=?),''),'admin')", settingAdminUser).Scan(&current); err != nil {
+		return err
+	}
+	if current != user {
+		return errors.New("管理员已更名，请重新登录")
+	}
+	if upgraded != "" {
+		if _, err := tx.Exec("UPDATE settings SET value=? WHERE key=?", upgraded, settingAdminPass); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("DELETE FROM settings WHERE key GLOB ? AND CAST(value AS INTEGER)<=?", sessionKeyPrefix+"*", now.UnixMilli()); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("INSERT INTO settings(key,value) VALUES(?,?)", sessionKeyPrefix+sessionID(token), now.Add(sessionTTL).UnixMilli()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     adminCookie,
 		Value:    token,
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   h.cfg.BehindProxy || h.cfg.TLSMode == "auto",
+		Secure:   r.TLS != nil || h.cfg.BehindProxy || h.cfg.TLSMode == "auto",
 		MaxAge:   int(sessionTTL.Seconds()),
 	})
+	return nil
 }
 
 // dropSession 注销当前会话。
-func (h *Hub) dropSession(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) dropSession(w http.ResponseWriter, r *http.Request) error {
 	if c, err := r.Cookie(adminCookie); err == nil && c.Value != "" {
-		_ = h.store.SetSetting(sessionKeyPrefix+sessionID(c.Value), "")
+		if _, err := h.store.DB().Exec("DELETE FROM settings WHERE key=?", sessionKeyPrefix+sessionID(c.Value)); err != nil {
+			return err
+		}
 	}
+	h.clearSessionCookie(w, r)
+	return nil
+}
+
+func (h *Hub) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     adminCookie,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   h.cfg.BehindProxy || h.cfg.TLSMode == "auto",
+		Secure:   r.TLS != nil || h.cfg.BehindProxy || h.cfg.TLSMode == "auto",
 		MaxAge:   -1,
 	})
 }
@@ -428,7 +444,7 @@ func (h *Hub) adminAuthed(r *http.Request) bool {
 		return false
 	}
 	exp, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || exp < time.Now().UnixMilli() {
+	if err != nil || exp <= time.Now().UnixMilli() {
 		return false
 	}
 	return true
@@ -438,20 +454,4 @@ func (h *Hub) adminAuthed(r *http.Request) bool {
 func sessionID(token string) string {
 	sum := sha256.Sum256([]byte("kokoro-sess|" + token))
 	return hex.EncodeToString(sum[:])[:32]
-}
-
-// pruneSessions 清掉过期的会话记录，顺手防止 settings 表被会话撑大。
-func (h *Hub) pruneSessions() {
-	all, err := h.store.ListSettings(sessionKeyPrefix)
-	if err != nil {
-		return
-	}
-	now := time.Now().UnixMilli()
-	for k, v := range all {
-		exp, err := strconv.ParseInt(v, 10, 64)
-		if v == "" || err != nil || exp < now {
-			_ = h.store.SetSetting(k, "")
-		}
-	}
-	_ = now
 }

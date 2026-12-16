@@ -38,6 +38,9 @@ var staticFS embed.FS
 // Version is set from the CLI build version before serving registrations.
 var Version = "v1.0.18"
 
+// 预览构建可用 -ldflags -X 指向已发布且协议兼容的 Agent，正式构建跟随 Hub。
+var agentInstallTag string
+
 // Hub 是一个运行中的主控实例。
 type Hub struct {
 	cfg   *model.HubConfig

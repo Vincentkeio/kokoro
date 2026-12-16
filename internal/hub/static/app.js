@@ -229,25 +229,24 @@ kokoroApplyThemeLayers(document);
   // 首页卡片密度是访客偏好，按组共享并保存在本机浏览器。
   var cardColumns = document.querySelector('[data-card-columns]');
   if (cardColumns) {
-    var allowedColumns = { '3': true, '4': true, '5': true };
+    var allowedColumns = ['auto', '3', '4', '5'];
     var savedColumns = '';
     try { savedColumns = localStorage.getItem('kokoro.cardColumns') || ''; } catch (_) {}
-    var initialColumns = allowedColumns[savedColumns] ? savedColumns : '3';
+    var initialColumns = allowedColumns.includes(savedColumns) ? savedColumns : 'auto';
     function applyCardColumns(value) {
-      if (!allowedColumns[value]) value = '3';
       // ⚠️ 必须同时写在 <html> 上：桌面端的最小页面宽度规则挂在根元素上
       // （html[data-k-card-view=card][data-k-card-columns=…]，见 style.css）。
       // 漏掉这一句，访客选 4/5 列后页面不会被撑宽，卡片会被挤成两列。
       document.documentElement.setAttribute('data-k-card-columns', value);
       document.body.setAttribute('data-k-card-columns', value);
-      document.body.style.setProperty('--k-card-columns', value);
+      document.body.style.setProperty('--k-card-columns', value === 'auto' ? '3' : value);
       cardColumns.value = value;
       window.requestAnimationFrame(function () { window.dispatchEvent(new Event('resize')); });
     }
     applyCardColumns(initialColumns);
     cardColumns.addEventListener('change', function () {
       var value = cardColumns.value;
-      if (!allowedColumns[value]) return;
+      if (!allowedColumns.includes(value)) return;
       try { localStorage.setItem('kokoro.cardColumns', value); } catch (_) {}
       applyCardColumns(value);
     });
@@ -289,6 +288,7 @@ kokoroApplyThemeLayers(document);
     var el = root.querySelector('[data-field="dot"]');
     if (!el) return;
     var wasOn = el.classList.contains('on');
+    if (wasOn === !!on) return;
     el.classList.toggle('on', !!on);
     el.classList.toggle('off', !on);
     // 文字也要跟着变 —— 光换颜色的话，一台机器掉线后
@@ -309,15 +309,9 @@ kokoroApplyThemeLayers(document);
       }
     }
     if (!on) updateIPConnectivity(root, null, false);
-    if (wasOn !== !!on) {
-      var onlineEl = document.querySelector('[data-field="online"]');
-      if (onlineEl) {
-        var count = parseInt(onlineEl.textContent, 10);
-        if (!isFinite(count)) count = 0;
-        onlineEl.textContent = String(Math.max(0, count + (on ? 1 : -1)));
-      }
-      var offlineEl = document.querySelector('[data-field="offline"]');
-      if (offlineEl) offlineEl.textContent = String(Math.max(0, (parseInt(offlineEl.textContent,10)||0) + (on ? -1 : 1)));
+    if (root.hasAttribute('data-home-node-card')) {
+      root.classList.toggle('off', !on);
+      scheduleOverview();
     }
   }
 
@@ -365,11 +359,47 @@ kokoroApplyThemeLayers(document);
     });
   }
 
+  // 同一帧可能收到多个状态变化。只做一次合计，按页面上的节点取值，
+  // 搜索结果不混入其它节点，分组和状态按钮仅筛选下方的卡片。
+  var overview = document.getElementById('speed');
+  var homeCards = Array.from(document.querySelectorAll('[data-home-node-card]'));
+  var lastMetrics = null, pendingOverview = false;
+  function renderOverview() {
+    pendingOverview = false;
+    var online = 0, up = 0, down = 0;
+    homeCards.forEach(function (card) {
+      if (card.classList.contains('off')) return;
+      online++;
+      var sample = lastMetrics && lastMetrics[card.dataset.node];
+      if (sample && sample.net) {
+        up += sample.net.up || 0;
+        down += sample.net.down || 0;
+      }
+    });
+    setText(overview, 'online', String(online));
+    setText(overview, 'offline', String(homeCards.length - online));
+    if (lastMetrics) {
+      setText(overview, 'overview-up', fmtRate(up));
+      setText(overview, 'overview-down', fmtRate(down));
+    }
+  }
+  function scheduleOverview() {
+    if (!overview || pendingOverview) return;
+    pendingOverview = true;
+    requestAnimationFrame(function () {
+      renderOverview();
+      document.dispatchEvent(new Event('kokoro:status-change'));
+    });
+  }
   function applySnapshot(data) {
-    var blocks = document.querySelectorAll('[data-node]');
+    var blocks = homeCards.length ? homeCards : document.querySelectorAll('[data-node]');
     for (var i = 0; i < blocks.length; i++) {
       var id = blocks[i].getAttribute('data-node');
       applyNode(blocks[i], data[id]);
+    }
+    if (overview && homeCards.length) {
+      lastMetrics = data;
+      if (!pendingOverview) renderOverview();
     }
   }
 
@@ -747,6 +777,14 @@ kokoroApplyThemeLayers(document);
   });
 
   var liveStreams = [];
+  var streamState = document.querySelector('[data-stream-state]');
+  function showStreamState(state, label) {
+    if (!streamState || streamState.dataset.state === state) return;
+    streamState.dataset.state = state;
+    streamState.textContent = label;
+    streamState.hidden = false;
+  }
+  if (typeof EventSource === 'undefined') showStreamState('paused', '静态快照');
   var streamOpenedOnce = false, needsFragmentSync = document.hidden, fragmentSyncController = null;
   function syncPanelFragments() {
     if (!document.querySelector('[id^="uptime-"], [id^="task-card-"], [id^="netq-rows-"], #nq-detail')) return;
@@ -788,7 +826,15 @@ kokoroApplyThemeLayers(document);
     var streamSlug = document.body && document.body.getAttribute('data-node-slug');
     var es = new EventSource('/api/v1/stream' + (streamSlug ? '?node=' + encodeURIComponent(streamSlug) : ''));
     liveStreams.push(es);
+    showStreamState('connecting', '连接中');
+    es.addEventListener('error', function () {
+      if (liveStreams[0] !== es) return;
+      if (es.readyState === EventSource.CLOSED) showStreamState('paused', '已断开，请刷新');
+      else showStreamState('retry', '正在重连');
+    });
     es.addEventListener('open', function () {
+      if (liveStreams[0] !== es) return;
+      showStreamState('live', '实时更新');
       if (streamOpenedOnce || needsFragmentSync) syncPanelFragments();
       streamOpenedOnce = true;
       needsFragmentSync = false;
@@ -2202,28 +2248,50 @@ function renderResChart(svg, pts) {
   });
 })();
 
-/* ---- 首页节点分组筛选 ---- */
+/* ---- 首页分组与在线状态交叉筛选 ---- */
 (function () {
-  var filters = Array.prototype.slice.call(document.querySelectorAll('[data-home-group-filter]'));
-  var cards = Array.prototype.slice.call(document.querySelectorAll('[data-home-node-card]'));
+  var groups = document.querySelectorAll('[data-home-group-filter]');
+  var states = document.querySelectorAll('[data-home-status]');
+  var cards = document.querySelectorAll('[data-home-node-card]');
   var empty = document.querySelector('[data-home-group-empty]');
-  if (!filters.length || !cards.length) return;
-  filters.forEach(function (button) {
-    button.addEventListener('click', function () {
-      var key = button.getAttribute('data-home-group-filter');
-      var visible = 0;
-      filters.forEach(function (item) {
-        var active = item === button;
-        item.classList.toggle('is-active', active);
-        item.setAttribute('aria-pressed', active ? 'true' : 'false');
-      });
-      cards.forEach(function (card) {
-        var show = key === 'all' || card.getAttribute('data-home-node-group') === key;
-        card.hidden = !show;
-        if (show) visible++;
-      });
-      if (empty) empty.hidden = visible !== 0;
+  if (!groups.length || !states.length || !cards.length) return;
+  var group = 'all', state = 'all';
+
+  function filterCards() {
+    var visible = 0;
+    cards.forEach(function (card) {
+      var status = card.classList.contains('off') ? 'offline' : 'online';
+      var show = (group === 'all' || card.dataset.homeNodeGroup === group) &&
+                 (state === 'all' || status === state);
+      if (card.hidden === show) card.hidden = !show;
+      if (show) visible++;
     });
+    if (empty) empty.hidden = visible > 0;
+  }
+  function select() {
+    groups.forEach(function (item) {
+      var active = item.dataset.homeGroupFilter === group;
+      item.classList.toggle('is-active', active);
+      item.setAttribute('aria-pressed', String(active));
+    });
+    states.forEach(function (item) {
+      item.setAttribute('aria-pressed', String(item.dataset.homeStatus === state));
+    });
+    filterCards();
+  }
+  groups.forEach(function (button) {
+    button.addEventListener('click', function () { group = button.dataset.homeGroupFilter; select(); });
+  });
+  states.forEach(function (button) {
+    button.addEventListener('click', function () { state = button.dataset.homeStatus; select(); });
+  });
+  document.querySelector('[data-reset-filters]').addEventListener('click', function () {
+    group = state = 'all';
+    select();
+    groups[0].focus();
+  });
+  document.addEventListener('kokoro:status-change', function () {
+    if (state !== 'all') filterCards();
   });
 })();
 

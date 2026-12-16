@@ -1,6 +1,6 @@
 {{define "login.html"}}
 <!doctype html>
-<html lang="zh-CN" data-k-mode="{{.Theme.Mode}}">
+<html data-login lang="zh-CN" data-k-mode="{{.Theme.Mode}}">
 <head>
 <title>登录 · {{.SiteName}}</title>
 {{template "head.html" .}}
@@ -8,18 +8,30 @@
 <body {{.Theme.Attrs}} data-k-theme="{{.Theme.ID}}">
 <main class="wrap login">
   <div class="panel narrow">
-    <h2>{{.SiteName}} 后台</h2>
-    {{if .Error}}<p class="bad">{{.Error}}</p>{{end}}
+    <div class="login-brand">{{template "kokoro-mark"}}<span>{{.SiteName}}</span></div>
+    <h1>管理员登录</h1>
+    {{if .Error}}<p class="login-error" role="alert">{{.Error}}</p>{{end}}
     <form method="post" action="/admin">
-      <input type="text" name="username" placeholder="管理员用户名" value="{{.User}}" autocomplete="username" autofocus required>
-      <input type="password" name="password" placeholder="密码" autocomplete="current-password" required>
-      <button class="btn" type="submit">进入</button>
+      <label>管理员用户名
+        <input type="text" name="username" value="{{.User}}" autocomplete="username" autocapitalize="none" spellcheck="false" {{if not .User}}autofocus{{end}} required>
+      </label>
+      <label for="login-password">密码</label>
+      <div class="login-password">
+        <input id="login-password" type="password" name="password" autocomplete="current-password" {{if .User}}autofocus{{end}} required>
+        <button type="button" aria-controls="login-password" data-reveal-password hidden>显示</button>
+      </div>
+      <button class="btn" type="submit">登录后台</button>
     </form>
-    <a class="btn ghost login-home" href="/">← 返回首页</a>
-    <p class="hint">忘记密码？可以在 VPS 输入 <code>kokoro</code> 打开菜单重置，也可以直接运行下面这一行：<br>
-<code>kokoro passwd --user 新用户名 --password '新密码'</code></p>
+    <div class="login-links">
+      <a href="/">← 返回首页</a>
+      <details>
+        <summary>忘记密码？</summary>
+        <p class="hint">通过 SSH 登录面板所在的 VPS，运行 <code>kokoro</code>，在管理菜单中重置管理员密码。</p>
+      </details>
+    </div>
   </div>
 </main>
+<script src="/static/login.js?v=1"></script>
 </body>
 </html>
 {{end}}

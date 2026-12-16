@@ -307,7 +307,7 @@ func (h *Hub) handleAdminTaskStream(w http.ResponseWriter, r *http.Request) {
 	ch := h.broker.subscribeAdmin(streamKey)
 	defer h.broker.unsubscribeAdmin(streamKey, ch)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 	fmt.Fprint(w, ": kokoro admin task stream\n\n")
@@ -329,7 +329,8 @@ func (h *Hub) handleAdminTaskStream(w http.ResponseWriter, r *http.Request) {
 		case <-h.done:
 			return
 		case msg, ok := <-ch:
-			if !ok {
+			// 长连接建立后仍可能发生注销、改密或会话过期。
+			if !ok || !h.adminAuthed(r) {
 				return
 			}
 			if _, err := w.Write(msg); err != nil {
@@ -337,6 +338,9 @@ func (h *Hub) handleAdminTaskStream(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 		case <-ticker.C:
+			if !h.adminAuthed(r) {
+				return
+			}
 			if _, err := fmt.Fprint(w, ": ping\n\n"); err != nil {
 				return
 			}

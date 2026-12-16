@@ -809,7 +809,7 @@ func nodeSpecs(n model.Node, m *model.Metrics) []specItem {
 		if m != nil && m.Disk.Total > 0 {
 			diskValue = humanBytes(float64(m.Disk.Used)) + " / " + diskValue
 		}
-		add("磁盘", diskValue, "")
+		out = append(out, specItem{Label: "磁盘", Value: diskValue, Wide: true})
 	}
 	if n.OS != "" {
 		// 系统名前面挂个发行版图标 —— 一眼能认出是哪家，
@@ -1372,7 +1372,18 @@ func (h *Hub) handleHomeCardSeries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Hub) renderHome(w http.ResponseWriter, r *http.Request, query string) {
-	nodes, err := h.store.ListNodes(false)
+	var nodes []model.Node
+	var err error
+	if query == "" {
+		nodes, err = h.store.ListNodes(false)
+	} else {
+		nodes, err = h.store.SearchNodes(query, false)
+	}
+	if err != nil {
+		log.Printf("[hub] 读取节点失败: %v", err)
+		http.Error(w, "内部错误", http.StatusInternalServerError)
+		return
+	}
 	// 到期倒计时要用名片里的 expire_at。**一次批量查**，别在循环里逐个查。
 	profiles, _ := h.store.ProfilesByNode()
 
@@ -1382,17 +1393,6 @@ func (h *Hub) renderHome(w http.ResponseWriter, r *http.Request, query string) {
 	now := time.Now()
 	today, _ := h.store.TrafficByNodeSince(dayStartMS(now))
 	month, _ := h.store.TrafficByNodeSince(monthStartMS(now))
-	if err != nil {
-		log.Printf("[hub] 读取节点失败: %v", err)
-		http.Error(w, "内部错误", http.StatusInternalServerError)
-		return
-	}
-	if query != "" {
-		nodes, err = h.store.SearchNodes(query, false)
-		if err != nil {
-			log.Printf("[hub] 搜索节点失败: %v", err)
-		}
-	}
 	rangeWin := netqWindow(r.URL.Query().Get("range"))
 	ids := make([]string, 0, len(nodes))
 	for _, n := range nodes {
@@ -1518,7 +1518,7 @@ func (h *Hub) renderHome(w http.ResponseWriter, r *http.Request, query string) {
 		globe = globeData{}
 		globeJSON = []byte(`{"places":[]}`)
 	}
-	dash := h.buildDashboard(rangeWin)
+	dash := h.buildDashboard(rangeWin, cards, today, month)
 	// 波动图数据：字段名压到最短（1 分钟一个点、60 个点，
 	// 全写成 {timestamp, up_bytes_per_sec} 会让 HTML 白胖一圈）
 	dashJSON, err := json.Marshal(ratePointsJSON(dash.Points))
@@ -1531,16 +1531,13 @@ func (h *Hub) renderHome(w http.ResponseWriter, r *http.Request, query string) {
 		resJSON = []byte("[]")
 	}
 
-	// 主题是每个请求都要算一次的（访客 cookie / 站点默认 / 深浅色），
-	// 这里提出来复用。
-	tv := h.themeFor(r)
+	owner := h.owner()
 	groups, groupErr := h.store.ListNodeGroups()
 	if groupErr != nil {
 		log.Printf("[hub] 首页读取节点分组失败: %v", groupErr)
 	}
 	visitors := h.recordHomeVisitor(w, r)
 	h.render(w, "home.html", &homeData{
-		Theme:          tv,
 		SiteName:       h.cfg.SiteName,
 		Nodes:          cards,
 		GroupFilters:   makeHomeGroupFilters(cards, groups),
@@ -1550,18 +1547,17 @@ func (h *Hub) renderHome(w http.ResponseWriter, r *http.Request, query string) {
 		Visitors:       visitors,
 		Year:           time.Now().Year(),
 		Query:          query,
-		Owner:          h.owner(),
+		Owner:          owner,
 		Hero:           h.buildHero(r, len(nodes), online),
 		Regions:        regions,
-		OwnerEmptyHint: h.adminAuthed(r) && !h.owner().Has,
+		OwnerEmptyHint: h.adminAuthed(r) && !owner.Has,
 		Clocks:         homeClocks(),
 		Globe:          globe,
 		GlobeJSON:      template.JS(globeJSON),
 		GlobeLandURL:   staticAssetURL("land.bin"),
-		// 仪表盘数据并在首页上用 —— 两边同一个函数，数字永远一致
-		Dash:     dash,
-		DashJSON: template.JS(dashJSON),
-		ResJSON:  template.JS(resJSON),
+		Dash:           dash,
+		DashJSON:       template.JS(dashJSON),
+		ResJSON:        template.JS(resJSON),
 	}, r)
 }
 
@@ -2352,15 +2348,14 @@ func (h *Hub) handleAdmin(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "参数错误", http.StatusBadRequest)
 			return
 		}
-		user := strings.TrimSpace(r.FormValue("username"))
-		pass := r.FormValue("password")
+		user := strings.TrimSpace(r.PostForm.Get("username"))
+		pass := r.PostForm.Get("password")
 		if !h.loginOK(w, r, user, pass) {
 			return
 		}
 		if h.loginThrottle != nil {
 			h.loginThrottle.succeeded(loginIP)
 		}
-		h.newSession(w, r)
 		http.Redirect(w, r, "/admin", http.StatusSeeOther)
 		return
 	}
@@ -2372,7 +2367,7 @@ func (h *Hub) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	h.renderAdmin(w, r)
 }
 
-// loginOK 校验用户名与口令；成功返回 true，失败就地渲染登录页并返回 false。
+// loginOK 校验用户名与口令，只有会话成功写入后才返回 true。
 func (h *Hub) loginOK(w http.ResponseWriter, r *http.Request, user, pass string) bool {
 	fail := func(msg string) bool {
 		h.render(w, "login.html", map[string]any{
@@ -2399,12 +2394,16 @@ func (h *Hub) loginOK(w http.ResponseWriter, r *http.Request, user, pass string)
 	if !ok {
 		return fail("用户名或密码不对")
 	}
+	var upgraded string
 	if upgrade {
-		// 旧库是裸 sha256，校验通过后顺手升级成 PBKDF2
-		if newHash, err := hashPassword(pass); err == nil {
-			_ = h.store.SetSetting(settingAdminPass, newHash)
-			log.Printf("[hub] 管理员口令哈希已从旧格式升级为 PBKDF2")
-		}
+		upgraded, err = hashPassword(pass)
+	}
+	if err == nil {
+		err = h.newSession(w, r, user, hash, upgraded)
+	}
+	if err != nil {
+		log.Printf("[hub] 创建管理员会话失败: %v", err)
+		return fail("无法创建会话，请重新登录")
 	}
 	return true
 }
@@ -2416,7 +2415,11 @@ func (h *Hub) handleAdminLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "只接受 POST", http.StatusMethodNotAllowed)
 		return
 	}
-	h.dropSession(w, r)
+	if err := h.dropSession(w, r); err != nil {
+		log.Printf("[hub] 注销失败: %v", err)
+		http.Error(w, "注销失败，请重试", http.StatusInternalServerError)
+		return
+	}
 	http.Redirect(w, r, "/admin", http.StatusSeeOther)
 }
 
@@ -2438,14 +2441,14 @@ func (h *Hub) handleAdminAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cur := r.FormValue("current_password")
+	cur := r.PostForm.Get("current_password")
 	hash, _ := h.store.GetSetting(settingAdminPass)
 	if ok, _ := verifyPassword(hash, cur); !ok {
 		http.Redirect(w, r, "/admin?err=pass", http.StatusSeeOther)
 		return
 	}
 
-	user := strings.TrimSpace(r.FormValue("username"))
+	user := strings.TrimSpace(r.PostForm.Get("username"))
 	if user == "" {
 		user = h.adminUsername()
 	}
@@ -2454,8 +2457,8 @@ func (h *Hub) handleAdminAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pass := r.FormValue("new_password")
-	confirm := r.FormValue("confirm_password")
+	pass := r.PostForm.Get("new_password")
+	confirm := r.PostForm.Get("confirm_password")
 	if pass != "" {
 		if len(pass) < 8 {
 			http.Redirect(w, r, "/admin?err=short", http.StatusSeeOther)
@@ -2470,14 +2473,13 @@ func (h *Hub) handleAdminAccount(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/admin?err=chars", http.StatusSeeOther)
 			return
 		}
-		if err := h.setAdminCredentials(user, pass); err != nil {
+		if err := changeAdminCredentials(h.store, user, pass, hash); err != nil {
 			log.Printf("[hub] 修改管理员账号失败: %v", err)
 			http.Redirect(w, r, "/admin?err=io", http.StatusSeeOther)
 			return
 		}
 		// 改完密码把所有会话踢掉，重新登录
-		h.dropAllSessions()
-		h.dropSession(w, r)
+		h.clearSessionCookie(w, r)
 		http.Redirect(w, r, "/admin?ok=1", http.StatusSeeOther)
 		return
 	}
@@ -2489,17 +2491,6 @@ func (h *Hub) handleAdminAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = h.store.AddAudit("admin", "admin.rename", user, "")
 	http.Redirect(w, r, "/admin#account", http.StatusSeeOther)
-}
-
-// dropAllSessions 让所有已登录的会话立即失效。
-func (h *Hub) dropAllSessions() {
-	all, err := h.store.ListSettings(sessionKeyPrefix)
-	if err != nil {
-		return
-	}
-	for k := range all {
-		_ = h.store.SetSetting(k, "")
-	}
 }
 
 func (h *Hub) renderAdmin(w http.ResponseWriter, r *http.Request) {
@@ -3274,10 +3265,9 @@ type themed interface {
 	setTheme(themeView)
 }
 
-func (d *homeData) setTheme(t themeView)      { d.Theme = t }
-func (d *nodePageData) setTheme(t themeView)  { d.Theme = t }
-func (d *dashboardData) setTheme(t themeView) { d.Theme = t }
-func (d *adminData) setTheme(t themeView)     { d.Theme = t }
+func (d *homeData) setTheme(t themeView)     { d.Theme = t }
+func (d *nodePageData) setTheme(t themeView) { d.Theme = t }
+func (d *adminData) setTheme(t themeView)    { d.Theme = t }
 
 // render 渲染一个页面。
 //
@@ -3301,7 +3291,11 @@ func (h *Hub) render(w http.ResponseWriter, name string, data any, r *http.Reque
 	//
 	// HTML 体积不大（~85KB）且内容本就实时（在线状态、流量都在变），
 	// 每次重新取是划算的。
-	w.Header().Set("Cache-Control", "no-cache")
+	if strings.HasPrefix(r.URL.Path, "/admin") {
+		w.Header().Set("Cache-Control", "no-store")
+	} else {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
 
 	// 主题系统整体不可用时（内置主题解析失败）也要能出页面：
 	// 给一份空的 themeView，模板里的条件分支会退回原始样式。
